@@ -1,0 +1,515 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create the app project
+        run: |
+          cat > "settings.gradle" <<'__EOF__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'Transcribe'
+          include ':app'
+          __EOF__
+          cat > "build.gradle" <<'__EOF__'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          __EOF__
+          cat > "gradle.properties" <<'__EOF__'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          __EOF__
+          mkdir -p "app"
+          cat > "app/build.gradle" <<'__EOF__'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.mauil.transcribe'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.mauil.transcribe'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.11.0'
+          }
+          __EOF__
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="Transcribe"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+              </application>
+          </manifest>
+          __EOF__
+          mkdir -p "app/src/main/res/values"
+          cat > "app/src/main/res/values/styles.xml" <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="bg">#0F1115</color>
+              <color name="ic_launcher_background">#0F766E</color>
+
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+              </style>
+          </resources>
+          __EOF__
+          mkdir -p "app/src/main/res/drawable"
+          cat > "app/src/main/res/drawable/ic_launcher_foreground.xml" <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#FFFFFF" android:pathData="M32,38h44v6H32z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M32,51h32v6H32z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M32,64h38v6H32z" />
+          </vector>
+          __EOF__
+          mkdir -p "app/src/main/res/mipmap-anydpi-v26"
+          cat > "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml" <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          __EOF__
+          mkdir -p "app/src/main/java/com/mauil/transcribe"
+          cat > "app/src/main/java/com/mauil/transcribe/MainActivity.kt" <<'__EOF__'
+          package com.mauil.transcribe
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.WindowManager
+          import android.webkit.ValueCallback
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import androidx.webkit.WebViewAssetLoader
+          import java.io.IOException
+
+          /** Serves files from /assets with the right MIME types (.mjs and .wasm need them). */
+          class AssetHandler(private val ctx: Context) : WebViewAssetLoader.PathHandler {
+              override fun handle(path: String): WebResourceResponse? {
+                  val name = if (path.isEmpty()) "index.html" else path
+                  return try {
+                      val stream = ctx.assets.open(name)
+                      val mime = when (name.substringAfterLast('.', "").lowercase()) {
+                          "html" -> "text/html"
+                          "js", "mjs" -> "text/javascript"
+                          "wasm" -> "application/wasm"
+                          "css" -> "text/css"
+                          "json" -> "application/json"
+                          else -> "application/octet-stream"
+                      }
+                      WebResourceResponse(mime, "utf-8", stream)
+                  } catch (e: IOException) {
+                      null
+                  }
+              }
+          }
+
+          class MainActivity : Activity() {
+
+              private lateinit var web: WebView
+              private var chooserCallback: ValueCallback<Array<Uri>>? = null
+              private val reqFile = 1001
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  // Keep the screen on so transcription isn't paused.
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+                  val loader = WebViewAssetLoader.Builder()
+                      .addPathHandler("/assets/", AssetHandler(this))
+                      .build()
+
+                  web = WebView(this)
+                  setContentView(web)
+
+                  web.settings.apply {
+                      javaScriptEnabled = true
+                      domStorageEnabled = true
+                      allowFileAccess = false
+                      allowContentAccess = true
+                  }
+
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldInterceptRequest(
+                          view: WebView,
+                          request: WebResourceRequest
+                      ): WebResourceResponse? = loader.shouldInterceptRequest(request.url)
+                  }
+
+                  web.webChromeClient = object : WebChromeClient() {
+                      override fun onShowFileChooser(
+                          webView: WebView,
+                          filePathCallback: ValueCallback<Array<Uri>>,
+                          fileChooserParams: FileChooserParams
+                      ): Boolean {
+                          chooserCallback?.onReceiveValue(null)
+                          chooserCallback = filePathCallback
+                          val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                              addCategory(Intent.CATEGORY_OPENABLE)
+                              type = "*/*"
+                              putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/*"))
+                          }
+                          return try {
+                              startActivityForResult(Intent.createChooser(intent, "Choose audio"), reqFile)
+                              true
+                          } catch (e: Exception) {
+                              chooserCallback = null
+                              false
+                          }
+                      }
+                  }
+
+                  web.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  if (requestCode == reqFile) {
+                      val result = if (resultCode == RESULT_OK)
+                          WebChromeClient.FileChooserParams.parseResult(resultCode, data) else null
+                      chooserCallback?.onReceiveValue(result)
+                      chooserCallback = null
+                  } else {
+                      @Suppress("DEPRECATION")
+                      super.onActivityResult(requestCode, resultCode, data)
+                  }
+              }
+
+              override fun onDestroy() {
+                  web.destroy()
+                  super.onDestroy()
+              }
+          }
+          __EOF__
+          mkdir -p "app/src/main/assets"
+          cat > "app/src/main/assets/index.html" <<'__EOF__'
+          <!doctype html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <title>Transcribe</title>
+          <style>
+            :root { --bg:#0f1115; --card:#181b22; --line:#262a33; --text:#eef1f6; --muted:#8b93a3; --accent:#14b8a6; --accent2:#0f766e; --bad:#f87171; }
+            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+            html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+            body { display:flex; flex-direction:column; align-items:center; padding:24px 16px calc(24px + env(safe-area-inset-bottom)); gap:18px; overflow-y:auto; }
+            h1 { margin:8px 0 0; font-size:22px; font-weight:700; letter-spacing:.2px; }
+            .sub { margin:0; color:var(--muted); font-size:13px; }
+            .btn { appearance:none; border:0; border-radius:18px; font:inherit; font-weight:700; cursor:pointer; color:#04201d; background:linear-gradient(180deg,var(--accent),var(--accent2)); box-shadow:0 6px 18px rgba(20,184,166,.28); }
+            .btn:active { transform:scale(.98); }
+            .btn:disabled { opacity:.45; box-shadow:none; }
+            #pick { width:100%; max-width:420px; padding:22px 18px; font-size:19px; }
+            #status { min-height:20px; font-size:14px; color:var(--muted); text-align:center; max-width:420px; }
+            #status.err { color:var(--bad); }
+            #bar { width:100%; max-width:420px; height:8px; border-radius:99px; background:var(--card); overflow:hidden; display:none; }
+            #fill { height:100%; width:0%; background:var(--accent); border-radius:99px; transition:width .3s; }
+            #bar.indet #fill { width:35% !important; animation:slide 1.2s ease-in-out infinite; }
+            @keyframes slide { 0%{margin-left:-35%} 100%{margin-left:100%} }
+            #box { width:100%; max-width:520px; background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px; display:flex; flex-direction:column; gap:12px; }
+            #box[hidden] { display:none; }
+            #out { font-size:16px; line-height:1.7; max-height:52vh; overflow-y:auto; display:flex; flex-direction:column; gap:6px; user-select:text; -webkit-user-select:text; }
+            #out div { padding:2px 0; word-break:break-word; }
+            #copy { padding:14px; font-size:17px; }
+          </style>
+          </head>
+          <body>
+            <h1>Transcribe</h1>
+            <p class="sub">Audio to text with timestamps. Runs on your phone.</p>
+
+            <button id="pick" class="btn">Upload audio</button>
+            <input id="file" type="file" accept="audio/*,video/*" hidden>
+
+            <div id="bar"><div id="fill"></div></div>
+            <div id="status"></div>
+
+            <div id="box" hidden>
+              <div id="out"></div>
+              <button id="copy" class="btn">Copy</button>
+            </div>
+
+          <script type="module">
+          import { pipeline, env } from './transformers.min.js';
+
+          // ---- Settings (change here if you ever want to) ----
+          const MODEL = 'Xenova/whisper-small';   // whisper-base = faster, less accurate; whisper-small = better Arabic
+          const LANG  = 'arabic';
+          // ----------------------------------------------------
+
+          const BASE = new URL('./', location.href).href;
+          env.allowLocalModels = false;
+          env.useBrowserCache = true;
+          env.backends.onnx.wasm.numThreads = 1;
+          env.backends.onnx.wasm.wasmPaths = {
+            mjs:  BASE + 'ort-wasm-simd-threaded.mjs',
+            wasm: BASE + 'ort-wasm-simd-threaded.wasm'
+          };
+
+          const $ = (id) => document.getElementById(id);
+          const pick = $('pick'), file = $('file'), statusEl = $('status'), bar = $('bar'), fill = $('fill');
+          const box = $('box'), out = $('out'), copyBtn = $('copy');
+
+          let asr = null, busy = false, lines = [];
+
+          function setStatus(text, pct, isErr) {
+            statusEl.textContent = text || '';
+            statusEl.classList.toggle('err', !!isErr);
+            if (pct === undefined) { bar.style.display = 'none'; return; }
+            bar.style.display = 'block';
+            if (pct === null) { bar.classList.add('indet'); }
+            else { bar.classList.remove('indet'); fill.style.width = Math.max(0, Math.min(100, pct)) + '%'; }
+          }
+
+          async function getModel() {
+            if (asr) return asr;
+            const files = {};
+            try {
+              asr = await pipeline('automatic-speech-recognition', MODEL, {
+                device: 'wasm',
+                dtype: 'q8',
+                progress_callback: (p) => {
+                  if (p && p.status === 'progress' && p.file && p.total) {
+                    files[p.file] = { loaded: p.loaded, total: p.total };
+                    let l = 0, t = 0;
+                    for (const k in files) { l += files[k].loaded; t += files[k].total; }
+                    const mb = (n) => Math.round(n / 1048576);
+                    setStatus('Downloading model (first time only): ' + mb(l) + ' / ' + mb(t) + ' MB', (l / t) * 100);
+                  } else if (p && p.status === 'ready') {
+                    setStatus('Preparing model...', null);
+                  }
+                }
+              });
+            } catch (e) {
+              asr = null;
+              throw new Error('Could not download the model. Check your internet and try again.');
+            }
+            return asr;
+          }
+
+          async function decode(f) {
+            const buf = await f.arrayBuffer();
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            const ctx = new Ctx({ sampleRate: 16000 });
+            try {
+              const ab = await ctx.decodeAudioData(buf);
+              const n = ab.length, ch = ab.numberOfChannels;
+              const mono = new Float32Array(n);
+              for (let c = 0; c < ch; c++) {
+                const d = ab.getChannelData(c);
+                for (let i = 0; i < n; i++) mono[i] += d[i] / ch;
+              }
+              return mono;
+            } catch (e) {
+              throw new Error('This file could not be read as audio.');
+            } finally {
+              try { ctx.close(); } catch (_) {}
+            }
+          }
+
+          const pad = (n) => String(n).padStart(2, '0');
+          function stamp(sec, long) {
+            const s = Math.max(0, Math.floor(sec || 0));
+            const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+            return long ? h + ':' + pad(m) + ':' + pad(x) : pad(m) + ':' + pad(x);
+          }
+
+          function format(res, dur) {
+            const long = dur >= 3600;
+            const chunks = Array.isArray(res.chunks) ? res.chunks : [];
+            const out = chunks
+              .map((c) => ({ t: c.timestamp && c.timestamp[0] != null ? c.timestamp[0] : 0, text: (c.text || '').trim() }))
+              .filter((c) => c.text)
+              .map((c) => '[' + stamp(c.t, long) + '] ' + c.text);
+            if (!out.length && res.text && res.text.trim()) out.push('[' + stamp(0, long) + '] ' + res.text.trim());
+            return out;
+          }
+
+          function render() {
+            out.textContent = '';
+            for (const l of lines) {
+              const d = document.createElement('div');
+              d.dir = 'auto';
+              d.textContent = l;
+              out.appendChild(d);
+            }
+            box.hidden = lines.length === 0;
+          }
+
+          async function run(f) {
+            busy = true;
+            pick.disabled = true;
+            box.hidden = true;
+            try {
+              setStatus('Reading audio...', null);
+              const audio = await decode(f);
+              const dur = audio.length / 16000;
+              const model = await getModel();
+
+              const total = dur > 30 ? Math.ceil((dur - 30) / 20) + 1 : 1;
+              let done = 0;
+              setStatus('Transcribing... 0%', 0);
+
+              const res = await model(audio, {
+                language: LANG,
+                task: 'transcribe',
+                return_timestamps: true,
+                chunk_length_s: 30,
+                stride_length_s: 5,
+                streamer: {
+                  put() {},
+                  end() {
+                    done++;
+                    const p = Math.min(99, (done / total) * 100);
+                    setStatus('Transcribing... ' + Math.round(p) + '%', p);
+                  }
+                }
+              });
+
+              lines = format(Array.isArray(res) ? res[0] : res, dur);
+              render();
+              if (lines.length) setStatus('Done', undefined);
+              else setStatus('No speech found in this file.', undefined);
+            } catch (e) {
+              setStatus((e && e.message) ? e.message : 'Something went wrong.', undefined, true);
+            } finally {
+              busy = false;
+              pick.disabled = false;
+            }
+          }
+
+          pick.addEventListener('click', () => { if (!busy) file.click(); });
+          file.addEventListener('change', async () => {
+            const f = file.files && file.files[0];
+            file.value = '';
+            if (f) await run(f);
+          });
+
+          copyBtn.addEventListener('click', async () => {
+            const text = lines.join('\n');
+            try {
+              await navigator.clipboard.writeText(text);
+            } catch (_) {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              document.body.appendChild(ta);
+              ta.select();
+              try { document.execCommand('copy'); } catch (_) {}
+              ta.remove();
+            }
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+          });
+          </script>
+          </body>
+          </html>
+          __EOF__
+
+      - name: Fetch Whisper runtime files
+        run: |
+          mkdir -p "$RUNNER_TEMP/rt" && cd "$RUNNER_TEMP/rt"
+          npm init -y >/dev/null
+          npm install @huggingface/transformers@4.3.2 onnxruntime-web@1.31.0-dev.20260914-8d85527a0
+          A="$GITHUB_WORKSPACE/app/src/main/assets"
+          cp node_modules/@huggingface/transformers/dist/transformers.min.js "$A/"
+          cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs "$A/"
+          cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm "$A/"
+          ls -la "$A"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Transcribe-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
