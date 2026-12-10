@@ -322,7 +322,7 @@ jobs:
           import { pipeline, env } from './transformers.min.js';
 
           // ---- Settings (change here if you ever want to) ----
-          const MODEL = 'Xenova/whisper-small';   // whisper-base = faster, less accurate; whisper-small = better Arabic
+          const MODEL = 'Xenova/whisper-base';   // whisper-base = faster, less accurate; whisper-small = better Arabic
           const LANG  = 'arabic';
           // ----------------------------------------------------
 
