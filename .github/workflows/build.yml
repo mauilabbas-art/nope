@@ -16,7 +16,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -322,7 +321,7 @@ jobs:
           import { pipeline, env } from './transformers.min.js';
 
           // ---- Settings (change here if you ever want to) ----
-          const MODEL = 'Xenova/whisper-base';   // whisper-base = faster, less accurate; whisper-small = better Arabic
+          const MODEL = 'Xenova/whisper-base';   // whisper-small = better Arabic but about 3x slower
           const LANG  = 'arabic';
           // ----------------------------------------------------
 
@@ -403,15 +402,17 @@ jobs:
             return long ? h + ':' + pad(m) + ':' + pad(x) : pad(m) + ':' + pad(x);
           }
 
-          function format(res, dur) {
-            const long = dur >= 3600;
+          function addLines(res, offset, long) {
             const chunks = Array.isArray(res.chunks) ? res.chunks : [];
-            const out = chunks
-              .map((c) => ({ t: c.timestamp && c.timestamp[0] != null ? c.timestamp[0] : 0, text: (c.text || '').trim() }))
-              .filter((c) => c.text)
-              .map((c) => '[' + stamp(c.t, long) + '] ' + c.text);
-            if (!out.length && res.text && res.text.trim()) out.push('[' + stamp(0, long) + '] ' + res.text.trim());
-            return out;
+            let added = 0;
+            for (const c of chunks) {
+              const text = (c.text || '').trim();
+              if (!text) continue;
+              const t = offset + (c.timestamp && c.timestamp[0] != null ? c.timestamp[0] : 0);
+              lines.push('[' + stamp(t, long) + '] ' + text);
+              added++;
+            }
+            if (!added && res.text && res.text.trim()) lines.push('[' + stamp(offset, long) + '] ' + res.text.trim());
           }
 
           function render() {
@@ -423,42 +424,51 @@ jobs:
               out.appendChild(d);
             }
             box.hidden = lines.length === 0;
+            out.scrollTop = out.scrollHeight;
+          }
+
+          // Gives the screen a moment to redraw between pieces.
+          const tick = () => new Promise((resolve) => {
+            let done = false;
+            const go = () => { if (!done) { done = true; resolve(); } };
+            requestAnimationFrame(() => setTimeout(go, 0));
+            setTimeout(go, 150);
+          });
+
+          const PIECE = 30 * 16000; // 30 seconds of audio per piece
+
+          function isSilent(a) {
+            let s = 0;
+            for (let i = 0; i < a.length; i += 8) s += a[i] * a[i];
+            return Math.sqrt(s / (a.length / 8)) < 0.002;
           }
 
           async function run(f) {
             busy = true;
             pick.disabled = true;
-            box.hidden = true;
+            lines = [];
+            render();
             try {
               setStatus('Reading audio...', null);
+              await tick();
               const audio = await decode(f);
-              const dur = audio.length / 16000;
+              const long = audio.length / 16000 >= 3600;
               const model = await getModel();
 
-              const total = dur > 30 ? Math.ceil((dur - 30) / 20) + 1 : 1;
-              let done = 0;
-              setStatus('Transcribing... 0%', 0);
+              const n = Math.max(1, Math.ceil(audio.length / PIECE));
+              for (let i = 0; i < n; i++) {
+                setStatus('Transcribing... part ' + (i + 1) + ' of ' + n, (i / n) * 100);
+                await tick();
+                const start = i * PIECE;
+                const part = audio.subarray(start, Math.min(audio.length, start + PIECE));
+                if (part.length < 1600 || isSilent(part)) continue;
+                const res = await model(part, { language: LANG, task: 'transcribe', return_timestamps: true });
+                addLines(Array.isArray(res) ? res[0] : res, start / 16000, long);
+                render();
+                await tick();
+              }
 
-              const res = await model(audio, {
-                language: LANG,
-                task: 'transcribe',
-                return_timestamps: true,
-                chunk_length_s: 30,
-                stride_length_s: 5,
-                streamer: {
-                  put() {},
-                  end() {
-                    done++;
-                    const p = Math.min(99, (done / total) * 100);
-                    setStatus('Transcribing... ' + Math.round(p) + '%', p);
-                  }
-                }
-              });
-
-              lines = format(Array.isArray(res) ? res[0] : res, dur);
-              render();
-              if (lines.length) setStatus('Done', undefined);
-              else setStatus('No speech found in this file.', undefined);
+              setStatus(lines.length ? 'Done' : 'No speech found in this file.', undefined);
             } catch (e) {
               setStatus((e && e.message) ? e.message : 'Something went wrong.', undefined, true);
             } finally {
